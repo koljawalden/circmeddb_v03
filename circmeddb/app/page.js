@@ -2243,8 +2243,17 @@ export default function Home() {
                 const rawYRange = rawYMax - rawYMin;
                 
                 // Determine appropriate tick step based on the raw range (before padding)
-                if (rawYRange <= 1) {
-                    calculatedYTickStep = 0.1; // For very small ranges (0-1)
+                // More granular steps for very small ranges in normalized graph
+                if (rawYRange <= 0.01) {
+                    calculatedYTickStep = 0.001; // For extremely small ranges (0-0.01)
+                } else if (rawYRange <= 0.05) {
+                    calculatedYTickStep = 0.005; // For very small ranges (0.01-0.05)
+                } else if (rawYRange <= 0.1) {
+                    calculatedYTickStep = 0.01; // For very small ranges (0.05-0.1)
+                } else if (rawYRange <= 0.5) {
+                    calculatedYTickStep = 0.05; // For small ranges (0.1-0.5)
+                } else if (rawYRange <= 1) {
+                    calculatedYTickStep = 0.1; // For small ranges (0.5-1)
                 } else if (rawYRange <= 5) {
                     calculatedYTickStep = 0.5; // For small ranges (1-5)
                 } else if (rawYRange <= 20) {
@@ -2263,8 +2272,22 @@ export default function Home() {
                     calculatedYTickStep = 1000; // For huge ranges (5000+)
                 }
                 
-                // Add adaptive padding based on yTickStep (1.5 times the tick step for safety margin)
-                const padding = calculatedYTickStep * 1.5;
+                // Add adaptive padding: use percentage-based padding for small ranges to avoid excessive margins
+                let padding;
+                if (rawYRange <= 0.5) {
+                    // For very small ranges, use 5% of range as padding
+                    padding = rawYRange * 0.05;
+                } else if (rawYRange <= 1) {
+                    // For small ranges, use 3% of range as padding
+                    padding = rawYRange * 0.03;
+                } else if (rawYRange <= 5) {
+                    // For small-medium ranges, use 2% of range or tick step, whichever is smaller
+                    padding = Math.min(rawYRange * 0.02, calculatedYTickStep * 0.5);
+                } else {
+                    // For larger ranges, use tick step based padding (1.5 times the tick step)
+                    padding = calculatedYTickStep * 1.5;
+                }
+                
                 yMin = rawYMin - padding;
                 yMax = rawYMax + padding;
             }
@@ -2296,20 +2319,35 @@ export default function Home() {
             yTickStep = calculatedYTickStep;
             
             // Generate ticks from yMin to yMax with the calculated step
+            // Use proper rounding to avoid floating point precision issues
             const startTick = Math.ceil(yMin / yTickStep) * yTickStep;
             const endTick = Math.floor(yMax / yTickStep) * yTickStep;
             
-            // Limit to maximum 10 ticks for readability
-            const numTicks = Math.floor((endTick - startTick) / yTickStep) + 1;
-            if (numTicks <= 10) {
-                for (let tick = startTick; tick <= endTick; tick += yTickStep) {
-                    yTicks.push(tick);
+            // Calculate number of ticks needed
+            const numTicks = Math.round((endTick - startTick) / yTickStep) + 1;
+            
+            if (numTicks <= 15) {
+                // Generate all ticks without gaps
+                // Use integer-based counting to avoid floating point errors
+                const numSteps = Math.round((endTick - startTick) / yTickStep);
+                for (let i = 0; i <= numSteps; i++) {
+                    // Calculate tick value precisely to avoid floating point errors
+                    const tick = Math.round((startTick + i * yTickStep) * 100000) / 100000;
+                    if (tick >= yMin && tick <= yMax) {
+                        yTicks.push(tick);
+                    }
                 }
             } else {
-                // If too many ticks, use a larger step
-                const adjustedStep = (endTick - startTick) / 9;
-                for (let tick = startTick; tick <= endTick; tick += adjustedStep) {
-                    yTicks.push(Math.round(tick * 100) / 100); // Round to 2 decimals
+                // If too many ticks, use a larger step but ensure it's a multiple of the original step
+                // Find a step that gives us approximately 10-12 ticks
+                const targetTicks = 12;
+                const adjustedStep = Math.ceil((endTick - startTick) / (targetTicks - 1) / yTickStep) * yTickStep;
+                const numSteps = Math.round((endTick - startTick) / adjustedStep);
+                for (let i = 0; i <= numSteps; i++) {
+                    const tick = Math.round((startTick + i * adjustedStep) * 100000) / 100000;
+                    if (tick >= yMin && tick <= yMax) {
+                        yTicks.push(tick);
+                    }
                 }
             }
         } else {
@@ -2318,12 +2356,16 @@ export default function Home() {
             yTickStep = 0.5;
             const startTick = Math.ceil(yMin / yTickStep) * yTickStep;
             const endTick = Math.floor(yMax / yTickStep) * yTickStep;
-            for (let tick = startTick; tick <= endTick; tick += yTickStep) {
-                yTicks.push(tick);
+            const numSteps = Math.round((endTick - startTick) / yTickStep);
+            for (let i = 0; i <= numSteps; i++) {
+                const tick = Math.round((startTick + i * yTickStep) * 100000) / 100000;
+                if (tick >= yMin && tick <= yMax) {
+                    yTicks.push(tick);
+                }
             }
         }
         
-        // Format function for y-axis labels - same as original graph
+        // Format function for y-axis labels - adaptive based on tick step for small values
         const formatYAxisLabel = (d) => {
             if (Math.abs(d) >= 100) {
                 // For numbers >= 100, show as integers only (no decimals)
@@ -2332,8 +2374,24 @@ export default function Home() {
                 // For numbers between 1 and 100, show up to 1 decimal place
                 return d.toFixed(1);
             } else {
-                // For numbers < 1, show up to 2 decimal places
-                return d.toFixed(2);
+                // For numbers < 1, determine decimal places based on tick step
+                // Calculate number of decimal places needed based on tick step
+                let decimalPlaces = 2; // Default
+                if (yTickStep <= 0.001) {
+                    decimalPlaces = 4; // For very small tick steps (0.001 or smaller)
+                } else if (yTickStep <= 0.01) {
+                    decimalPlaces = 3; // For small tick steps (0.01)
+                } else if (yTickStep <= 0.1) {
+                    decimalPlaces = 2; // For medium-small tick steps (0.1)
+                } else {
+                    decimalPlaces = 1; // For larger tick steps (0.5)
+                }
+                
+                // Format with appropriate decimal places, but remove trailing zeros
+                const formatted = d.toFixed(decimalPlaces);
+                // Remove trailing zeros and decimal point if not needed, but keep at least one digit
+                const cleaned = formatted.replace(/\.?0+$/, '');
+                return cleaned === '' ? '0' : cleaned;
             }
         };
 
