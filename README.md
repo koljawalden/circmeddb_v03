@@ -22,8 +22,9 @@ CircMedDB/
 This project is configured for Vercel deployment with the root directory set to `circmeddb/`.
 
 **Important:** In your Vercel project settings:
-- **Root Directory**: Set to `circmeddb` (or leave blank if using vercel.json)
-- The `vercel.json` file automatically configures this
+- Go to **Settings** → **General**
+- Under **Root Directory**, set it to `circmeddb`
+- This tells Vercel where to find your Next.js application
 
 ## Environment Variables
 
