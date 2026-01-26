@@ -1,0 +1,12 @@
+{
+    "Healthy": {
+        "Monocytes": ["Wittenbrink et al."],
+        "Skin": [],
+        "Hair roots": []
+    },
+    "Multiple sclerosis": {
+        "Monocytes": [],
+        "Skin": [],
+        "Hair roots": []
+    }
+}
