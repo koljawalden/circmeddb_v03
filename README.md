@@ -12,8 +12,8 @@ CircMedDB/
 │   ├── app/            # Next.js app directory
 │   ├── public/         # Static assets
 │   ├── package.json    # Dependencies
+│   ├── vercel.json     # Vercel deployment configuration
 │   └── ...
-├── vercel.json         # Vercel deployment configuration
 └── README.md          # This file
 ```
 
