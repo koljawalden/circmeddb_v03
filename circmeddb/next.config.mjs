@@ -1,4 +1,7 @@
 /** @type {import('next').NextConfig} */
-const nextConfig = {};
+const nextConfig = {
+  // Ensure proper routing
+  trailingSlash: false,
+};
 
 export default nextConfig;
