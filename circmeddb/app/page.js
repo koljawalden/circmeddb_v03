@@ -53,6 +53,7 @@ export default function Home() {
     // Pop-up state - each pop-up has its own state
     const [activePopUp, setActivePopUp] = useState(null); // { type: 'how-to-use' | 'study' | 'tissue' | 'condition' | 'all-studies', title: string, content: string | JSX }
     const [allStudiesForPopUp, setAllStudiesForPopUp] = useState([]); // All studies for the pop-up, filtered by species
+    const [studyPopUpSearchTerm, setStudyPopUpSearchTerm] = useState(""); // Search term for filtering studies in the popup
 
     // Helper function to update URL based on species and study (without navigation)
     const updateURL = (species, study) => {
@@ -897,11 +898,21 @@ export default function Home() {
                 col.toLowerCase() === 'feature_id' || 
                 col.toLowerCase().includes('feature')
             );
-            // For human data, use time type to determine timepoint column (int_timepoint or ext_timepoint)
-            const timepointColName = selectedTimeType === 'external' ? 'ext_timepoint' : 'int_timepoint';
-            const timepointCol = expressionColumns.find(col => 
-                col.toLowerCase() === timepointColName.toLowerCase()
+            // Find both timepoint columns (ext_timepoint and int_timepoint) - like in test.js where both are stored
+            const extTimepointCol = expressionColumns.find(col => 
+                col.toLowerCase() === 'ext_timepoint' || 
+                col.toLowerCase().includes('ext_timepoint')
             ) || expressionColumns.find(col => 
+                col.toLowerCase().includes('ext') && col.toLowerCase().includes('timepoint')
+            );
+            const intTimepointCol = expressionColumns.find(col => 
+                col.toLowerCase() === 'int_timepoint' || 
+                col.toLowerCase().includes('int_timepoint')
+            ) || expressionColumns.find(col => 
+                col.toLowerCase().includes('int') && col.toLowerCase().includes('timepoint')
+            );
+            // Fallback if exact names not found
+            const timepointCol = extTimepointCol || intTimepointCol || expressionColumns.find(col => 
                 col.toLowerCase().includes('timepoint') ||
                 col.toLowerCase().includes('time')
             );
@@ -916,32 +927,45 @@ export default function Home() {
             
             console.log(`[Patient Data] Detected columns:`, {
                 expressionFeatureIdCol,
+                extTimepointCol,
+                intTimepointCol,
                 timepointCol,
                 expressionCol,
                 patientIdCol,
                 allColumns: expressionColumns
             });
 
-            if (!expressionFeatureIdCol || !timepointCol || !expressionCol || !patientIdCol) {
+            if (!expressionFeatureIdCol || !expressionCol || !patientIdCol) {
                 console.warn("⚠️ [Patient Data] Could not find required columns in human_gene_expression table. Available columns:", expressionColumns);
                 return;
             }
 
             // Query human_gene_expression by feature_id - get ALL rows with this feature_id
+            // Select BOTH ext_timepoint and int_timepoint (like in test.js where both are stored)
+            const selectColumns = [expressionFeatureIdCol, expressionCol, patientIdCol];
+            if (extTimepointCol) selectColumns.push(extTimepointCol);
+            if (intTimepointCol) selectColumns.push(intTimepointCol);
+            // Fallback to single timepointCol if neither ext nor int found
+            if (!extTimepointCol && !intTimepointCol && timepointCol) {
+                selectColumns.push(timepointCol);
+            }
+            
             console.log(`[Patient Data] Querying with:`, {
                 table: 'human_gene_expression',
                 featureIdCol: expressionFeatureIdCol,
                 featureId: featureId,
-                timepointCol,
+                extTimepointCol,
+                intTimepointCol,
                 expressionCol,
-                patientIdCol
+                patientIdCol,
+                selectColumns
             });
             
             const { data: expressionData, error } = await supabase
                 .from('human_gene_expression')
-                .select(`${expressionFeatureIdCol}, ${timepointCol}, ${expressionCol}, ${patientIdCol}`)
+                .select(selectColumns.join(', '))
                 .eq(expressionFeatureIdCol, featureId)
-                .order(timepointCol, { ascending: true })
+                .order(extTimepointCol || intTimepointCol || timepointCol, { ascending: true })
                 .limit(10000);
 
             console.log(`[Patient Data] Query result:`, {
@@ -960,20 +984,36 @@ export default function Home() {
                 }));
             } else if (expressionData && expressionData.length > 0) {
                 // Group data by patient_id - all rows with same feature_id and same patient_id represent one patient's graph
+                // Store BOTH ext_timepoint and int_timepoint for each data point (like in test.js where both externalTime and internalTime are stored)
                 const patients = {};
                 expressionData.forEach(row => {
                     const patientId = row[patientIdCol];
                     if (!patients[patientId]) {
                         patients[patientId] = [];
                     }
-                    const timepoint = parseFloat(row[timepointCol]) || 0;
+                    // Parse both timepoint values (like test.js where both externalTime and internalTime are stored)
+                    const extTimepoint = extTimepointCol ? (parseFloat(row[extTimepointCol]) || 0) : null;
+                    const intTimepoint = intTimepointCol ? (parseFloat(row[intTimepointCol]) || 0) : null;
+                    // Fallback to single timepointCol if neither ext nor int found
+                    const fallbackTimepoint = (!extTimepointCol && !intTimepointCol && timepointCol) ? (parseFloat(row[timepointCol]) || 0) : null;
                     const expression = parseFloat(row[expressionCol]) || 0;
-                    // Store timepoint with the correct key based on time type
-                    const timepointKey = selectedTimeType === 'external' ? 'ext_timepoint' : 'int_timepoint';
-                    patients[patientId].push({
-                        [timepointKey]: timepoint,
+                    
+                    // Store both timepoints (like test.js: externalTime, internalTime)
+                    const dataPoint = {
                         expression: expression
-                    });
+                    };
+                    if (extTimepoint !== null) {
+                        dataPoint.ext_timepoint = extTimepoint;
+                    }
+                    if (intTimepoint !== null) {
+                        dataPoint.int_timepoint = intTimepoint;
+                    }
+                    // Fallback: if only one timepoint column exists, store it with the appropriate key
+                    if (fallbackTimepoint !== null) {
+                        const timepointKey = selectedTimeType === 'external' ? 'ext_timepoint' : 'int_timepoint';
+                        dataPoint[timepointKey] = fallbackTimepoint;
+                    }
+                    patients[patientId].push(dataPoint);
                 });
                 
                 // Log sample data to verify timepoints differ between patients
@@ -983,10 +1023,18 @@ export default function Home() {
                     patient2Data: Object.keys(patients).length > 1 ? patients[Object.keys(patients)[1]].slice(0, 3) : null
                 });
 
-                // Sort each patient's data by timepoint
+                // Sort each patient's data by the appropriate timepoint based on selectedTimeType
                 const timepointKey = selectedTimeType === 'external' ? 'ext_timepoint' : 'int_timepoint';
                 Object.keys(patients).forEach(patientId => {
-                    patients[patientId].sort((a, b) => (a[timepointKey] || 0) - (b[timepointKey] || 0));
+                    patients[patientId].sort((a, b) => {
+                        const aTime = a[timepointKey] !== undefined ? a[timepointKey] : 
+                                     (timepointKey === 'ext_timepoint' && a.int_timepoint !== undefined ? a.int_timepoint : 
+                                     (timepointKey === 'int_timepoint' && a.ext_timepoint !== undefined ? a.ext_timepoint : 0));
+                        const bTime = b[timepointKey] !== undefined ? b[timepointKey] : 
+                                     (timepointKey === 'ext_timepoint' && b.int_timepoint !== undefined ? b.int_timepoint : 
+                                     (timepointKey === 'int_timepoint' && b.ext_timepoint !== undefined ? b.ext_timepoint : 0));
+                        return (aTime || 0) - (bTime || 0);
+                    });
                 });
 
                 console.log(`[Patient Data] Loaded patient data for feature_id "${featureId}":`, {
@@ -1426,7 +1474,7 @@ export default function Home() {
         try {
             const { data: studiesData, error } = await supabase
                 .from('studies')
-                .select('descriptive_name, description, link')
+                .select('descriptive_name, description, study_link, publication_link')
                 .order('descriptive_name', { ascending: true });
 
             if (error) {
@@ -1439,7 +1487,8 @@ export default function Home() {
                 const studies = studiesData.map(row => ({
                     displayName: row.descriptive_name || 'Unnamed Study',
                     description: row.description || null,
-                    link: row.link || null // Use link column directly (contains full URL)
+                    link: row.study_link || null, // Use study_link column directly (contains full URL)
+                    publicationLink: row.publication_link || null // Use publication_link column
                 }));
                 setAllStudiesForPopUp(studies);
             } else {
@@ -1460,50 +1509,9 @@ export default function Home() {
 
     // Function to open the "All Studies" pop-up
     const openAllStudiesPopUp = () => {
-        openPopUp('all-studies', 'Available Studies', (
-            <div className="pop-up-content">
-                <div className="headline-wrapper">
-                    <h2>General information</h2>
-                    <p>Lorem ipsum dolor sit amet, consetetur sadipscing elitr, sed diam nonumy eirmod tempor invidunt ut labore et dolore magna aliquyam erat, sed diam voluptua. At vero eos et accusam et justo duo dolores et ea rebum. Stet clita kasd gubergren, no sea takimata sanctus est Lorem ipsum dolor sit amet.</p>
-                </div>
-                {allStudiesForPopUp.length > 0 ? (
-                    <div className="headline-wrapper">
-                            <h2>List of all available studies</h2>
-                            <div className="study-list">
-                                {allStudiesForPopUp.map((study, index) => (
-                                    <div key={index} className="study-item">
-                                        <div className="radio-item">
-                                            <p>{study.displayName}</p>
-                                            {study.link && (
-                                                <a className="text-button"
-                                                    href={study.link.startsWith('http://') || study.link.startsWith('https://') ? study.link : `https://${study.link}`}
-                                                    target="_blank" 
-                                                    rel="noopener noreferrer"
-                                                >
-                                                    View Study
-                                                    <svg className="fill-svg download-icon" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg">
-                                                        <path d="M9.96094 19.9219C15.459 19.9219 19.9219 15.459 19.9219 9.96094C19.9219 4.46289 15.459 0 9.96094 0C4.46289 0 0 4.46289 0 9.96094C0 15.459 4.46289 19.9219 9.96094 19.9219ZM9.96094 18.2617C5.37109 18.2617 1.66016 14.5508 1.66016 9.96094C1.66016 5.37109 5.37109 1.66016 9.96094 1.66016C14.5508 1.66016 18.2617 5.37109 18.2617 9.96094C18.2617 14.5508 14.5508 18.2617 9.96094 18.2617Z"/>
-                                                        <path d="M5.79102 10.7227H11.4453L13.2227 10.6543C13.6035 10.6348 13.9258 10.3418 13.9258 9.95117C13.9258 9.56055 13.6035 9.26758 13.2227 9.24805L11.4453 9.17969L5.79102 9.16992C5.38086 9.16992 5.0293 9.53125 5.0293 9.95117C5.0293 10.3711 5.38086 10.7227 5.79102 10.7227ZM11.0059 13.9648C11.2109 13.9648 11.3672 13.8867 11.5137 13.7402L14.6191 10.5176C14.8145 10.3223 14.8828 10.1465 14.8828 9.95117C14.8828 9.74609 14.8145 9.58008 14.6191 9.38477L11.5137 6.16211C11.3672 6.01562 11.2109 5.9375 11.0059 5.9375C10.6055 5.9375 10.3223 6.24023 10.3223 6.65039C10.3223 6.83594 10.3906 7.04102 10.5566 7.17773L12.1387 8.66211L13.5059 9.95117L12.1387 11.2402L10.5566 12.7246C10.3906 12.8613 10.3223 13.0762 10.3223 13.2617C10.3223 13.6719 10.6055 13.9648 11.0059 13.9648Z"/>
-                                                    </svg>
-                                                </a>
-                                            )}
-                                        </div>
-                                        {study.description && (
-                                            <p className="description-text">
-                                                {study.description}
-                                            </p>
-                                        )}
-                                    </div>
-                                ))}
-                            </div>
-                    </div>
-                ) : (
-                    <div className="headline-wrapper">
-                        <p>No studies available.</p>
-                    </div>
-                )}
-            </div>
-        ));
+        // Reset search term when opening popup
+        setStudyPopUpSearchTerm("");
+        openPopUp('all-studies', 'Available Studies', null);
     };
 
     useEffect(() => {
@@ -1636,16 +1644,19 @@ export default function Home() {
                     });
                 }
                 // Collect from patient data (human) - use feature_id from sineParams to look up patient data
+                // Collect BOTH ext_timepoint and int_timepoint to calculate scale based on all timepoints
                 const params = sineParams[uniqueKey];
                 const featureId = params?.feature_id;
                 if (featureId && patientData[featureId] && Object.keys(patientData[featureId]).length > 0) {
-                    const timepointKey = selectedTimeType === 'external' ? 'ext_timepoint' : 'int_timepoint';
                     Object.values(patientData[featureId]).forEach(patientPoints => {
                         patientPoints.forEach(point => {
-                            const timepoint = point[timepointKey] !== undefined ? point[timepointKey] : 
-                                           (point.int_timepoint !== undefined ? point.int_timepoint : 
-                                           (point.ext_timepoint !== undefined ? point.ext_timepoint : 0));
-                            allXValues.push(timepoint);
+                            // Add both external and internal timepoints to scale calculation
+                            if (point.ext_timepoint !== undefined) {
+                                allXValues.push(point.ext_timepoint);
+                            }
+                            if (point.int_timepoint !== undefined) {
+                                allXValues.push(point.int_timepoint);
+                            }
                         });
                     });
                 }
@@ -1971,15 +1982,22 @@ export default function Home() {
                     const colorIndex = getGeneColor(uniqueKey);
                     const color = geneColors[colorIndex];
                     const period = 24;
-                    // Calculate phase_radians: (phase / period) * 2 * pi
-                    const phase_radians = (phase / period) * 2 * Math.PI;
-
+                    
                     // Use dynamic x domain for sine curve
-                    // Formula: MESOR + amplitude * sin(2 * pi * time_points / period + phase_radians)
-                    const sineData = d3.range(xMin, xMax, 0.1).map(t => ({
-                        x: t,
-                        y: base + amplitude * Math.sin(2 * Math.PI * t / period + phase_radians)
-            })).sort((a, b) => a.x - b.x);
+                    // For human data: use cosine formula from test.js
+                    // For mouse data: use sine formula
+                    const sineData = d3.range(xMin, xMax, 0.1).map(t => {
+                        let y;
+                        if (selectedSpecies === 'human') {
+                            // Formula from test.js: amplitude * cos((2 * pi / 24) * (t - phase)) + base
+                            y = amplitude * Math.cos((2 * Math.PI / period) * (t - phase)) + base;
+                        } else {
+                            // Original formula for mouse data: base + amplitude * sin(2 * pi * t / period + phase_radians)
+                            const phase_radians = (phase / period) * 2 * Math.PI;
+                            y = base + amplitude * Math.sin(2 * Math.PI * t / period + phase_radians);
+                        }
+                        return { x: t, y };
+                    }).sort((a, b) => a.x - b.x);
         
             const sineLine = d3.line()
                 .x(d => xScale(d.x))
@@ -2165,17 +2183,36 @@ export default function Home() {
         svg.selectAll("*").remove();
 
         // Calculate x-scale based on ZT_timepoint data from all selected genes
+        // For human data, include BOTH ext_timepoint and int_timepoint to calculate scale
         let xMin = 6;
         let xMax = 52;
         const allXValues = [];
         
-        // Collect all ZT_timepoint values from error bar data
+        // Collect all ZT_timepoint values from error bar data (mouse) and patient data (human)
         if (normalizedGenes.length > 0) {
             normalizedGenes.forEach(selectedGene => {
                 const uniqueKey = getGeneKey(selectedGene.gene, selectedGene.study, selectedGene.tissue, selectedGene.condition);
+                // Collect from error bar data (mouse)
                 if (errorBarData[uniqueKey] && errorBarData[uniqueKey].length > 0) {
                     errorBarData[uniqueKey].forEach(point => {
                         allXValues.push(point.ZT_timepoint);
+                    });
+                }
+                // Collect from patient data (human) - use feature_id from sineParams to look up patient data
+                // Collect BOTH ext_timepoint and int_timepoint to calculate scale based on all timepoints
+                const params = sineParams[uniqueKey];
+                const featureId = params?.feature_id;
+                if (featureId && patientData[featureId] && Object.keys(patientData[featureId]).length > 0) {
+                    Object.values(patientData[featureId]).forEach(patientPoints => {
+                        patientPoints.forEach(point => {
+                            // Add both external and internal timepoints to scale calculation
+                            if (point.ext_timepoint !== undefined) {
+                                allXValues.push(point.ext_timepoint);
+                            }
+                            if (point.int_timepoint !== undefined) {
+                                allXValues.push(point.int_timepoint);
+                            }
+                        });
                     });
                 }
             });
@@ -2475,17 +2512,27 @@ export default function Home() {
                     const colorIndex = getGeneColor(uniqueKey);
                     const color = geneColors[colorIndex];
                     const period = 24;
-                    // Calculate phase_radians: (phase / period) * 2 * pi
-                    const phase_radians = (phase / period) * 2 * Math.PI;
-
+                    
                     // Normalize: New_MESOR = 0, New_amplitude = amplitude/MESOR
                     const normalizedAmplitude = base !== 0 ? amplitude / base : 0;
                     const normalizedMESOR = 0;
 
                     // Use dynamic x domain for normalized sine curve
-                    // Formula: New_MESOR + New_amplitude * sin(2 * pi * time_points / period + phase_radians)
+                    // For human data: use cosine formula from test.js (normalized)
+                    // For mouse data: use sine formula (normalized)
                     const sineData = d3.range(xMin, xMax, 0.1).map(t => {
-                        const normalizedValue = normalizedMESOR + normalizedAmplitude * Math.sin(2 * Math.PI * t / period + phase_radians);
+                        let normalizedValue;
+                        if (selectedSpecies === 'human') {
+                            // Normalized formula from test.js: (amplitude * cos((2 * pi / 24) * (t - phase)) + base) normalized
+                            // First calculate the original value, then normalize
+                            const originalValue = amplitude * Math.cos((2 * Math.PI / period) * (t - phase)) + base;
+                            // Normalize: (value / MESOR) - 1, but since normalizedMESOR = 0, we use normalizedAmplitude
+                            normalizedValue = base !== 0 ? (originalValue / base) - 1 : normalizedAmplitude * Math.cos((2 * Math.PI / period) * (t - phase));
+                        } else {
+                            // Original normalized formula for mouse data
+                            const phase_radians = (phase / period) * 2 * Math.PI;
+                            normalizedValue = normalizedMESOR + normalizedAmplitude * Math.sin(2 * Math.PI * t / period + phase_radians);
+                        }
                         return { x: t, y: normalizedValue };
                     }).sort((a, b) => a.x - b.x);
         
@@ -3235,7 +3282,100 @@ export default function Home() {
                             <path d="M7.1875 13.8477L13.8379 7.1875C13.9941 7.04102 14.0723 6.85547 14.0723 6.64062C14.0723 6.21094 13.7207 5.86914 13.291 5.86914C13.0762 5.86914 12.9004 5.94727 12.7539 6.10352L6.07422 12.7441C5.92773 12.9004 5.83984 13.0762 5.83984 13.3008C5.83984 13.7402 6.19141 14.0918 6.62109 14.0918C6.85547 14.0918 7.04102 13.9941 7.1875 13.8477ZM12.7344 13.8477C12.8809 13.9941 13.0664 14.0918 13.291 14.0918C13.7207 14.0918 14.0723 13.7402 14.0723 13.3008C14.0723 13.0762 13.9941 12.9004 13.8379 12.7441L7.16797 6.10352C7.02148 5.94727 6.83594 5.86914 6.62109 5.86914C6.19141 5.86914 5.83984 6.21094 5.83984 6.64062C5.83984 6.85547 5.92773 7.04102 6.07422 7.1875L12.7344 13.8477Z"/>
                         </svg>
                     </button>
-                        {typeof activePopUp.content === 'string' ? (
+                        {activePopUp.type === 'all-studies' ? (
+                            <div className="pop-up-content">
+                                <div className="headline-wrapper">
+                                    <h2>General information</h2>
+                                    <p>Lorem ipsum dolor sit amet, consetetur sadipscing elitr, sed diam nonumy eirmod tempor invidunt ut labore et dolore magna aliquyam erat, sed diam voluptua. At vero eos et accusam et justo duo dolores et ea rebum. Stet clita kasd gubergren, no sea takimata sanctus est Lorem ipsum dolor sit amet.</p>
+                                </div>
+                                {allStudiesForPopUp.length > 0 ? (
+                                    <div className="headline-wrapper">
+                                            <h2>List of all available studies</h2>
+                                            {/* Search bar for studies */}
+                                            <div style={{ marginBottom: 'var(--size-24px)' }}>
+                                                <div className="input-wrapper">
+                                                    <svg className="fill-svg search-icon" viewBox="0 0 15 15" xmlns="http://www.w3.org/2000/svg">
+                                                        <path d="M13.848 12.752L9.978 8.882C10.679 7.953 11.1 6.801 11.1 5.55C11.1 2.49 8.611 0 5.55 0C2.49 0 0 2.49 0 5.55C0 8.611 2.49 11.1 5.55 11.1C6.801 11.1 7.953 10.679 8.882 9.978L12.752 13.848C12.903 13.999 13.102 14.076 13.3 14.076C13.498 14.076 13.696 14 13.848 13.848C14.151 13.545 14.151 13.055 13.848 12.752ZM1.1 5.55C1.1 3.096 3.097 1.1 5.55 1.1C8.004 1.1 10 3.097 10 5.55C10 8.003 8.004 10 5.55 10C3.096 10 1.1 8.004 1.1 5.55Z"/>
+                                                    </svg>
+                                                    <input
+                                                        type="text"
+                                                        placeholder="Search studies"
+                                                        value={studyPopUpSearchTerm}
+                                                        onChange={(e) => setStudyPopUpSearchTerm(e.target.value)}
+                                                    />
+                                                </div>
+                                            </div>
+                                            <div className="study-list">
+                                                {(() => {
+                                                    const filteredStudies = allStudiesForPopUp.filter(study => {
+                                                        if (!studyPopUpSearchTerm.trim()) return true;
+                                                        const searchLower = studyPopUpSearchTerm.toLowerCase().trim();
+                                                        const titleMatch = study.displayName?.toLowerCase().includes(searchLower) || false;
+                                                        const descriptionMatch = study.description?.toLowerCase().includes(searchLower) || false;
+                                                        return titleMatch || descriptionMatch;
+                                                    });
+                                                    
+                                                    if (filteredStudies.length === 0) {
+                                                        return (
+                                                            <div style={{ padding: 'var(--size-24px)', textAlign: 'center', color: 'var(--fade-40)' }}>
+                                                                {studyPopUpSearchTerm.trim() 
+                                                                    ? `No studies found matching "${studyPopUpSearchTerm}"`
+                                                                    : 'No studies available.'
+                                                                }
+                                                            </div>
+                                                        );
+                                                    }
+                                                    
+                                                    return filteredStudies.map((study, index) => (
+                                                        <div key={index} className="study-item">
+                                                            <div className="radio-item">
+                                                                <p>{study.displayName}</p>
+                                                            </div>
+                                                            {study.description && (
+                                                                <p className="description-text">
+                                                                    {study.description}
+                                                                </p>
+                                                            )}
+                                                            <div className="text-button-wrapper">
+                                                                {study.link && (
+                                                                    <a className="text-button"
+                                                                        href={study.link.startsWith('http://') || study.link.startsWith('https://') ? study.link : `https://${study.link}`}
+                                                                        target="_blank" 
+                                                                        rel="noopener noreferrer"
+                                                                    >
+                                                                        View Study
+                                                                        <svg className="fill-svg download-icon" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg">
+                                                                            <path d="M9.96094 19.9219C15.459 19.9219 19.9219 15.459 19.9219 9.96094C19.9219 4.46289 15.459 0 9.96094 0C4.46289 0 0 4.46289 0 9.96094C0 15.459 4.46289 19.9219 9.96094 19.9219ZM9.96094 18.2617C5.37109 18.2617 1.66016 14.5508 1.66016 9.96094C1.66016 5.37109 5.37109 1.66016 9.96094 1.66016C14.5508 1.66016 18.2617 5.37109 18.2617 9.96094C18.2617 14.5508 14.5508 18.2617 9.96094 18.2617Z"/>
+                                                                            <path d="M5.79102 10.7227H11.4453L13.2227 10.6543C13.6035 10.6348 13.9258 10.3418 13.9258 9.95117C13.9258 9.56055 13.6035 9.26758 13.2227 9.24805L11.4453 9.17969L5.79102 9.16992C5.38086 9.16992 5.0293 9.53125 5.0293 9.95117C5.0293 10.3711 5.38086 10.7227 5.79102 10.7227ZM11.0059 13.9648C11.2109 13.9648 11.3672 13.8867 11.5137 13.7402L14.6191 10.5176C14.8145 10.3223 14.8828 10.1465 14.8828 9.95117C14.8828 9.74609 14.8145 9.58008 14.6191 9.38477L11.5137 6.16211C11.3672 6.01562 11.2109 5.9375 11.0059 5.9375C10.6055 5.9375 10.3223 6.24023 10.3223 6.65039C10.3223 6.83594 10.3906 7.04102 10.5566 7.17773L12.1387 8.66211L13.5059 9.95117L12.1387 11.2402L10.5566 12.7246C10.3906 12.8613 10.3223 13.0762 10.3223 13.2617C10.3223 13.6719 10.6055 13.9648 11.0059 13.9648Z"/>
+                                                                        </svg>
+                                                                    </a>
+                                                                )}
+                                                                {study.publicationLink && (
+                                                                    <a className="text-button"
+                                                                        href={study.publicationLink.startsWith('http://') || study.publicationLink.startsWith('https://') ? study.publicationLink : `https://${study.publicationLink}`}
+                                                                        target="_blank" 
+                                                                        rel="noopener noreferrer"
+                                                                    >
+                                                                        View Publication
+                                                                        <svg className="fill-svg download-icon" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg">
+                                                                            <path d="M9.96094 19.9219C15.459 19.9219 19.9219 15.459 19.9219 9.96094C19.9219 4.46289 15.459 0 9.96094 0C4.46289 0 0 4.46289 0 9.96094C0 15.459 4.46289 19.9219 9.96094 19.9219ZM9.96094 18.2617C5.37109 18.2617 1.66016 14.5508 1.66016 9.96094C1.66016 5.37109 5.37109 1.66016 9.96094 1.66016C14.5508 1.66016 18.2617 5.37109 18.2617 9.96094C18.2617 14.5508 14.5508 18.2617 9.96094 18.2617Z"/>
+                                                                            <path d="M5.79102 10.7227H11.4453L13.2227 10.6543C13.6035 10.6348 13.9258 10.3418 13.9258 9.95117C13.9258 9.56055 13.6035 9.26758 13.2227 9.24805L11.4453 9.17969L5.79102 9.16992C5.38086 9.16992 5.0293 9.53125 5.0293 9.95117C5.0293 10.3711 5.38086 10.7227 5.79102 10.7227ZM11.0059 13.9648C11.2109 13.9648 11.3672 13.8867 11.5137 13.7402L14.6191 10.5176C14.8145 10.3223 14.8828 10.1465 14.8828 9.95117C14.8828 9.74609 14.8145 9.58008 14.6191 9.38477L11.5137 6.16211C11.3672 6.01562 11.2109 5.9375 11.0059 5.9375C10.6055 5.9375 10.3223 6.24023 10.3223 6.65039C10.3223 6.83594 10.3906 7.04102 10.5566 7.17773L12.1387 8.66211L13.5059 9.95117L12.1387 11.2402L10.5566 12.7246C10.3906 12.8613 10.3223 13.0762 10.3223 13.2617C10.3223 13.6719 10.6055 13.9648 11.0059 13.9648Z"/>
+                                                                        </svg>
+                                                                    </a>
+                                                                )}
+                                                            </div>
+                                                        </div>
+                                                    ));
+                                                })()}
+                                            </div>
+                                    </div>
+                                ) : (
+                                    <div className="headline-wrapper">
+                                        <p>No studies available.</p>
+                                    </div>
+                                )}
+                            </div>
+                        ) : typeof activePopUp.content === 'string' ? (
                     <div className="headline-wrapper">
                                 {activePopUp.title && <h2>{activePopUp.title}</h2>}
                                 <p>{activePopUp.content}</p>
